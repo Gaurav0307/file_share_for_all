@@ -1,0 +1,22 @@
+{
+  "name": "file_share_for_all",
+  "version": "1.0.0",
+  "description": "Zero-install P2P encrypted file sharing PWA over Wi-Fi and Internet using WebRTC",
+  "type": "module",
+  "main": "server/index.js",
+  "scripts": {
+    "start": "node server/index.js",
+    "start:https": "node server/index.js --https",
+    "dev": "node --watch server/index.js",
+    "test": "node --test tests/*.test.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "express": "^5.3.0",
+    "jsqr": "^1.4.0",
+    "qrcode": "^1.5.4",
+    "ws": "^8.23.3"
+  }
+}
