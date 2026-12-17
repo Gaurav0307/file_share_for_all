@@ -7,6 +7,7 @@
 **Zero-install, end-to-end encrypted P2P file, folder, and clipboard sharing PWA over Wi-Fi or the Internet.**
 
 [![Node.js](https://img.shields.io/badge/Node.js-ESM-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
+[![Go](https://img.shields.io/badge/Go-Single%20Binary-00ADD8?style=for-the-badge&logo=go&logoColor=white)](golang/README.md)
 [![WebRTC](https://img.shields.io/badge/WebRTC-DataChannel-FF6F00?style=for-the-badge&logo=webrtc&logoColor=white)](https://webrtc.org/)
 [![Encryption](https://img.shields.io/badge/E2EE-ECDH%20P--256%20%2B%20AES--256--GCM-6366F1?style=for-the-badge)](https://developer.mozilla.org/en-US/docs/Web/API/Web_Crypto_API)
 [![PWA](https://img.shields.io/badge/PWA-Mobile--First-0EA5E9?style=for-the-badge)](https://web.dev/progressive-web-apps/)
@@ -31,7 +32,7 @@
 **BeamDrop** lets you beam files, nested folders, and clipboard snippets directly between phones, tablets, and desktops without accounts, cloud uploads, or native app installs.
 
 - **Same Wi-Fi or Across the Internet:** Automatically negotiates the fastest path (`Direct Wi-Fi / LAN` → `Direct P2P (Internet)` → optional `Encrypted Relay (TURN)`).
-- **Zero Server Storage or File Bandwidth:** The lightweight Node.js server only handles WebSocket pairing/signaling and QR generation—**file bytes never touch the server**.
+- **Zero Server Storage or File Bandwidth:** Choose either the **Node.js** server or the standalone **Go single-binary** (`golang/`). The server only handles WebSocket pairing/signaling and QR generation—**file bytes never touch the server**.
 - **Built for Large Transfers & Real Networks:** Streams 64 KB chunks with WebRTC `bufferedAmount` backpressure, disk-backed **OPFS / IndexedDB** storage, and byte-exact pause/resume across disconnects or reloads.
 
 ---
@@ -44,7 +45,7 @@
 - **Private Pairing-First Discovery:** Devices stay hidden until explicitly paired via a **6-character code** or **QR code** (`?pair=CODE`), with a built-in camera QR scanner (`BarcodeDetector` + `jsQR`).
 - **Live Route & ICE Diagnostics (`🩺`):** Inspect active connection state, ICE gathering/candidate types, SCTP max message size, dynamic chunk sizing, storage mode, and E2EE cipher suite directly in-app.
 - **Automatic Network Change Recovery:** Re-evaluates routes on network changes and offers one-tap **Reconnect**, **Disconnect**, and **Remove** controls per paired device.
-- **Signaling Rate Limiting:** Built-in sliding-window rate limits per IP and peer (`server/signaling.js`) protect pairing code generation, join attempts, and WebRTC signaling relays.
+- **Signaling Rate Limiting:** Built-in sliding-window rate limits per IP and peer (`server/signaling.js` / `golang/internal/signaling`) protect pairing code generation, join attempts, and WebRTC signaling relays.
 
 ### 📁 Files, Folders & Multi-Device Broadcast
 - **Multiple Files & Nested Folders:** Pick files via File System Access (`showOpenFilePicker`) or `<input type="file">`, or drag-and-drop / select full folder hierarchies (`webkitGetAsEntry` / `showDirectoryPicker`).
@@ -69,11 +70,13 @@
 
 ## 🛠️ Quick Start
 
-### Prerequisites
+You can run BeamDrop with **Node.js** or as a **standalone Go single binary** (all web & PWA assets embedded—zero external files needed at runtime).
+
+### Option A — Node.js
+
+#### Prerequisites
 - **Node.js 20+** (uses ESM and native `node --test`; `process.loadEnvFile` loads `.env` automatically when present)
 - **OpenSSL** (optional, used by `npm run start:https` to generate local LAN TLS certs)
-
-### 1. Install & Run
 
 ```bash
 git clone <your-repo-url>
@@ -84,7 +87,7 @@ npm start
 
 Open **`http://localhost:3000`** in your browser. The terminal also prints your local Wi-Fi URLs (for example `http://192.168.1.x:3000`), and the header **Wi-Fi QR button** displays a scannable QR code so phones on the same network can join immediately.
 
-### 2. Local HTTPS on Wi-Fi (Recommended for Phones)
+#### Local HTTPS on Wi-Fi (Recommended for Phones)
 
 Browsers require a Secure Context (`https://` or `http://localhost`) for WebCrypto `crypto.subtle`, Camera QR scanning, and PWA installation. To unlock all features over LAN Wi-Fi:
 
@@ -94,7 +97,7 @@ npm run start:https
 
 This automatically generates a self-signed certificate in `.certs/` (with `localhost`, `127.0.0.1`, and your active LAN IPv4 addresses as SANs) and starts the server over HTTPS. Accept the browser warning once on your phone to enable full WebCrypto E2EE, camera QR scanning, and PWA install.
 
-### 3. Available Scripts
+#### Available NPM Scripts
 
 | Command | Purpose |
 |---|---|
@@ -102,6 +105,26 @@ This automatically generates a self-signed certificate in `.certs/` (with `local
 | `npm run start:https` | Auto-generate `.certs/` via OpenSSL and start HTTPS server |
 | `npm run dev` | Start with Node's `--watch` file reloader |
 | `npm test` | Run the full Node.js unit & integration test suite |
+
+### Option B — Go Single Binary (`golang/`)
+
+Run a prebuilt standalone executable with all frontend assets (`public/` + `jsQR.js`) compiled inside—no `node_modules/` or `public/` directory needed at runtime:
+
+```bash
+# Run directly from anywhere
+./golang/beamdrop
+
+# Or with pure-Go self-signed HTTPS (no OpenSSL required)
+./golang/beamdrop --https
+```
+
+To rebuild or cross-compile from source (requires **Go 1.25+**; see [golang/README.md](golang/README.md)):
+
+```bash
+cd golang
+./sync-assets.sh                              # If ../public/ changed
+CGO_ENABLED=0 go build -ldflags="-s -w" -o beamdrop .
+```
 
 ---
 
@@ -111,7 +134,7 @@ This automatically generates a self-signed certificate in `.certs/` (with `local
 
 ```
 ┌───────────────────────────┐              WebSocket (/ws)              ┌───────────────────────────┐
-│        Sender Peer        │◄────────── SDP / ICE / Pairing ──────────►│    Node.js Signaling      │
+│        Sender Peer        │◄────────── SDP / ICE / Pairing ──────────►│  Node.js / Go Signaling   │
 │                           │                                           │   (No file bytes pass     │
 │  FileSystemFileHandle /   │            WebSocket (/ws)                │    through this server)   │
 │  Blob ──► 64 KB Chunks    │◄────────── SDP / ICE / Pairing ──────────►│                           │
@@ -186,6 +209,19 @@ cp .env.example .env
 
 ```text
 file_share_for_all/
+├── golang/                   # Standalone single-binary Go edition (see golang/README.md)
+│   ├── internal/
+│   │   ├── assets/           # Embedded public/ web files & vendor/jsQR.js
+│   │   ├── cert/             # Pure-Go ECDSA self-signed TLS generator
+│   │   ├── env/              # Optional .env loader
+│   │   ├── ice/              # STUN/TURN & Metered Open Relay resolver
+│   │   ├── network/          # LAN interface & proxy IP helpers
+│   │   ├── qr/               # SVG QR code renderer
+│   │   ├── server/           # HTTP router, security headers & static handler
+│   │   └── signaling/        # WebSocket hub & SlidingWindowLimiter
+│   ├── main.go               # Binary entrypoint (--port, --host, --https, --version)
+│   ├── sync-assets.sh        # Syncs ../public and jsQR.js before rebuilding
+│   └── beamdrop              # Compiled standalone Linux binary
 ├── public/
 │   ├── css/styles.css          # Responsive mobile-first UI & dark/light themes
 │   ├── icons/                  # PWA app icons (SVG, 192px, 512px)
@@ -221,16 +257,17 @@ file_share_for_all/
 
 ## 🧪 Testing
 
-Run the automated test suite powered by Node's built-in test runner:
+Run the Node.js unit & integration suite:
 
 ```bash
 npm test
+node --check server/*.js public/js/*.js public/sw.js
 ```
 
-Syntax-check all server, client, and service worker scripts:
+Run the Go unit & integration suite:
 
 ```bash
-node --check server/*.js public/js/*.js public/sw.js
+cd golang && go test -v ./...
 ```
 
 ---
@@ -238,12 +275,12 @@ node --check server/*.js public/js/*.js public/sw.js
 ## 💡 Troubleshooting
 
 - **Camera QR scanner or PWA Install button doesn't appear on mobile over Wi-Fi:**
-  Start the server with `npm run start:https` (or configure `SSL_KEY` & `SSL_CERT`) so mobile browsers treat your LAN IP as a Secure Context.
+  Start the server with `npm run start:https` or `./golang/beamdrop --https` (or configure `SSL_KEY` & `SSL_CERT`) so mobile browsers treat your LAN IP as a Secure Context.
 - **Two devices on separate mobile/corporate networks take long to connect or fail:**
   Strict symmetric NATs/firewalls block direct UDP hole punching. Add free `METERED_DOMAIN` + `METERED_API_KEY` credentials (or your own `TURN_URL`) in `.env` so WebRTC can fall back to an encrypted TURN relay.
 
 ---
 
 <div align="center">
-  <sub>Built with Node.js, Express, WebSockets, WebRTC, and WebCrypto — ISC License</sub>
+  <sub>Built with Node.js, Go, WebSockets, WebRTC, and WebCrypto — ISC License</sub>
 </div>

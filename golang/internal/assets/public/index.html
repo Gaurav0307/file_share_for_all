@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#4f46e5" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>BeamDrop — Encrypted P2P File Share</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/icons/icon-192.png" />
+  <link rel="stylesheet" href="/css/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top App Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <img src="/icons/icon.svg" alt="" class="brand-logo" />
+        <div>
+          <div class="brand-title">BeamDrop</div>
+          <div class="brand-sub" id="signalingStatus">
+            <span class="dot dot-connecting"></span>
+            <span>Connecting...</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button type="button" class="pill-btn" id="deviceNameBtn" title="Rename this device">
+          <span class="device-emoji" id="myDeviceIcon">💻</span>
+          <span id="myDeviceName">This Device</span>
+          <span class="edit-hint">✎</span>
+        </button>
+
+        <button type="button" class="icon-btn" id="lanShareBtn" title="Open on another Wi-Fi device">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M5 12.55a11 11 0 0 1 14.08 0" />
+            <path d="M8.53 16.11a6 6 0 0 1 6.95 0" />
+            <circle cx="12" cy="20" r="1" fill="currentColor" />
+          </svg>
+        </button>
+
+        <button type="button" class="icon-btn" id="diagnosticsBtn" title="Network & ICE Diagnostics">
+          <span aria-hidden="true">🩺</span>
+        </button>
+
+        <button type="button" class="icon-btn" id="soundToggleBtn" title="Toggle notification sound">
+          <span id="soundIcon">🔔</span>
+        </button>
+
+        <button type="button" class="icon-btn hidden" id="installPwaBtn" title="Install App">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 3v12m0 0l-4-4m4 4l4-4" />
+            <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+          </svg>
+        </button>
+
+        <button type="button" class="icon-btn" id="themeToggleBtn" title="Toggle light/dark theme">
+          <span id="themeIcon">☀️</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Security / Context Notice Banner (shown only on plain HTTP LAN) -->
+    <div class="context-banner hidden" id="insecureBanner">
+      <span>⚠️ Running on plain HTTP LAN. Transfers still use WebRTC DTLS + App Auth; serve over HTTPS for AES-256-GCM WebCrypto, Camera QR Scan &amp; PWA Install.</span>
+    </div>
+
+    <!-- Main Responsive Grid -->
+    <main class="main-grid">
+      <!-- Left / Primary Column: Discovery & Send -->
+      <section class="panel-column">
+        <!-- Paired & Pairing Devices Card -->
+        <div class="card" data-tab-panel="send">
+          <div class="card-header">
+            <div class="card-title-group">
+              <div class="link-badge" aria-hidden="true">🔗</div>
+              <div>
+                <h2>Paired Devices</h2>
+                <p class="card-subtitle">Shows currently pairing or paired devices</p>
+              </div>
+            </div>
+            <div class="card-header-actions">
+              <button type="button" class="ghost-btn small hidden" id="selectAllPeersBtn">Select All</button>
+              <button type="button" class="ghost-btn small" id="quickPairOpenBtn">+ Pair Code</button>
+            </div>
+          </div>
+
+          <div id="peersList" class="peers-grid">
+            <div class="empty-state">
+              <p>No paired devices yet</p>
+              <span class="muted">Pair a device with a 6-character code or QR code to connect over Wi-Fi or the Internet.</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- File & Folder Dropzone Card -->
+        <div class="card" data-tab-panel="send">
+          <div class="card-header">
+            <div>
+              <h2>Send Files or Folders</h2>
+              <p class="card-subtitle" id="selectedPeerHint">Select a device above, then choose files or folders</p>
+            </div>
+            <button type="button" class="ghost-btn small hidden" id="clearStagedBtn">Clear</button>
+          </div>
+
+          <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="Drop files or folders here">
+            <div class="dropzone-icon">📦</div>
+            <div class="dropzone-title">Drop files or entire folders here</div>
+            <div class="dropzone-sub">Large files &amp; nested folders stream directly P2P without cloud upload</div>
+            <div class="dropzone-actions">
+              <label for="fileInput" class="secondary-btn" id="pickFilesBtn">Select Files</label>
+              <button type="button" class="secondary-btn" id="pickFolderBtn">Select Folder</button>
+            </div>
+          </div>
+          <input type="file" id="fileInput" class="sr-only-input" multiple />
+          <input type="file" id="folderInput" class="sr-only-input" webkitdirectory directory multiple />
+
+          <!-- Staged File List -->
+          <div id="stagedSummary" class="staged-summary hidden">
+            <div class="staged-meta">
+              <strong id="stagedCountLabel">0 items</strong>
+              <span id="stagedSizeLabel">0 B</span>
+            </div>
+            <ul id="stagedList" class="staged-list"></ul>
+          </div>
+
+          <!-- Optional Password Lock -->
+          <div class="password-box">
+            <label class="toggle-row" for="usePasswordCheck">
+              <input type="checkbox" id="usePasswordCheck" />
+              <span>🔒 Protect transfer with a password (optional)</span>
+            </label>
+            <div class="password-input-wrap hidden" id="passwordWrap">
+              <input
+                type="password"
+                id="transferPasswordInput"
+                placeholder="Enter transfer password"
+                autocomplete="new-password"
+              />
+              <button type="button" class="ghost-btn small" id="togglePwdVisBtn">Show</button>
+            </div>
+          </div>
+
+          <button type="button" class="primary-btn full-width" id="sendTransferBtn" disabled>
+            Select a Device &amp; Files to Send
+          </button>
+        </div>
+
+        <!-- E2EE Clipboard & Link Sharing Card -->
+        <div class="card" data-tab-panel="send">
+          <div class="card-header">
+            <div>
+              <h2>Share Clipboard &amp; Links</h2>
+              <p class="card-subtitle" id="clipboardHint">Send text, code snippets, or URLs directly E2EE</p>
+            </div>
+            <button type="button" class="ghost-btn small hidden" id="clearClipboardBtn">Clear</button>
+          </div>
+
+          <div class="clipboard-form">
+            <div class="clipboard-editor">
+              <textarea
+                id="clipboardInput"
+                rows="3"
+                maxlength="131072"
+                placeholder="Paste or type text, OTP, code snippet, or URL to share…"
+              ></textarea>
+              <div class="clipboard-editor-footer">
+                <span class="clipboard-footer-hint">🔐 E2EE · Ctrl+Enter to send</span>
+                <span class="clipboard-char-count" id="clipboardCharCount">0 chars</span>
+              </div>
+            </div>
+            <div class="clipboard-actions">
+              <button type="button" class="secondary-btn" id="pasteSendClipboardBtn">📋 Paste &amp; Send</button>
+              <button type="button" class="primary-btn" id="sendClipboardBtn" disabled>Send Text</button>
+            </div>
+          </div>
+
+          <ul id="clipboardList" class="clipboard-list hidden"></ul>
+        </div>
+      </section>
+
+      <!-- Right / Secondary Column: Pairing & Transfers -->
+      <section class="panel-column">
+        <!-- QR & Code Pairing Card -->
+        <div class="card" data-tab-panel="pair">
+          <div class="card-header">
+            <div>
+              <h2>Pair Across Any Network</h2>
+              <p class="card-subtitle">Connect over Internet or different Wi-Fi networks</p>
+            </div>
+            <button type="button" class="secondary-btn small" id="scanQrBtn">📷 Scan QR</button>
+          </div>
+
+          <div class="pair-layout">
+            <div class="my-qr-box">
+              <div class="qr-frame" id="myQrContainer">
+                <span class="muted">Loading QR...</span>
+              </div>
+              <div class="pair-code-row">
+                <span class="pair-code-label">Your Code</span>
+                <div class="pair-code-value" id="myPairCode">------</div>
+                <div class="pair-code-actions">
+                  <button type="button" class="ghost-btn small" id="copyPairLinkBtn">Copy Link</button>
+                  <button type="button" class="ghost-btn small" id="refreshPairCodeBtn">↻ New</button>
+                </div>
+              </div>
+            </div>
+
+            <form class="join-pair-form" id="joinPairForm">
+              <label for="pairCodeInput" class="input-label">Enter Partner's Code or Link</label>
+              <div class="join-input-row">
+                <input
+                  type="text"
+                  id="pairCodeInput"
+                  maxlength="256"
+                  placeholder="e.g. A7K9M2 or pairing link"
+                  autocomplete="off"
+                  autocapitalize="characters"
+                  spellcheck="false"
+                />
+                <button type="submit" class="primary-btn" id="connectPairBtn">Connect</button>
+              </div>
+              <p class="muted small-note">
+                Scan the QR with your phone's camera or paste the 6-character code / pairing link to connect.
+              </p>
+            </form>
+          </div>
+        </div>
+
+        <!-- Active & Resumable Transfers Card -->
+        <div class="card" data-tab-panel="transfers">
+          <div class="card-header">
+            <div>
+              <h2>Transfers <span class="count-pill hidden" id="activeTxBadge">0</span></h2>
+              <p class="card-subtitle">Live speed, progress &amp; resumable interrupted transfers</p>
+            </div>
+          </div>
+
+          <div id="transfersList" class="transfers-list">
+            <div class="empty-state">
+              <p>No transfers yet</p>
+              <span class="muted">Sent and received files appear here with live progress and resume support.</span>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Mobile Bottom Navigation -->
+    <nav class="mobile-nav" aria-label="Primary navigation">
+      <button type="button" class="mobile-nav-btn active" data-tab="send">
+        <span class="nav-icon">⚡</span>
+        <span>Send</span>
+      </button>
+      <button type="button" class="mobile-nav-btn" data-tab="pair">
+        <span class="nav-icon">🔗</span>
+        <span>Pair / QR</span>
+      </button>
+      <button type="button" class="mobile-nav-btn" data-tab="transfers">
+        <span class="nav-icon">📥</span>
+        <span>Transfers <span class="nav-badge hidden" id="mobileTxBadge">0</span></span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Incoming Transfer Confirmation Pop-up -->
+  <div class="modal-backdrop hidden" id="incomingModal" role="dialog" aria-modal="true" aria-labelledby="incomingTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <span class="security-pill" id="incomingSecurityPill">🔐 E2EE Verified</span>
+          <h3 id="incomingTitle">Incoming Transfer</h3>
+          <p class="muted" id="incomingSenderLine">From Device</p>
+        </div>
+      </div>
+
+      <div class="incoming-summary">
+        <strong id="incomingSummaryCount">0 files</strong>
+        <span id="incomingSummarySize">0 B</span>
+      </div>
+
+      <ul class="incoming-file-list" id="incomingFileList"></ul>
+
+      <div class="incoming-password-box hidden" id="incomingPasswordBox">
+        <label for="incomingPasswordInput" class="input-label">🔒 Password Required</label>
+        <input type="password" id="incomingPasswordInput" placeholder="Enter sender's password" />
+        <p class="error-text hidden" id="incomingPasswordError">Incorrect password. Please try again.</p>
+      </div>
+
+      <div class="modal-actions">
+        <button type="button" class="ghost-btn" id="declineTransferBtn">Decline</button>
+        <button type="button" class="secondary-btn hidden" id="acceptDirTransferBtn">Save to Folder…</button>
+        <button type="button" class="primary-btn" id="acceptTransferBtn">Accept &amp; Save</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- QR Scanner Modal -->
+  <div class="modal-backdrop hidden" id="scannerModal" role="dialog" aria-modal="true" aria-labelledby="scannerTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="scannerTitle">Scan Pairing QR Code</h3>
+        <button type="button" class="icon-btn" id="closeScannerBtn" aria-label="Close scanner">✕</button>
+      </div>
+      <div class="scanner-viewport">
+        <video id="scannerVideo" playsinline muted></video>
+        <div class="scanner-reticle"></div>
+      </div>
+      <p class="muted small-note" id="scannerStatusText">Point your camera at the partner device's QR code.</p>
+    </div>
+  </div>
+
+  <!-- LAN Wi-Fi Access Modal -->
+  <div class="modal-backdrop hidden" id="lanModal" role="dialog" aria-modal="true" aria-labelledby="lanTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="lanTitle">Open on Another Wi-Fi Device</h3>
+        <button type="button" class="icon-btn" id="closeLanBtn" aria-label="Close">✕</button>
+      </div>
+      <p class="muted small-note">Scan with your phone on the same Wi-Fi network to open BeamDrop:</p>
+      <div class="lan-qr-wrap" id="lanQrWrap"></div>
+      <ul class="lan-url-list" id="lanUrlList"></ul>
+    </div>
+  </div>
+
+  <!-- Rename Device Modal -->
+  <div class="modal-backdrop hidden" id="renameModal" role="dialog" aria-modal="true" aria-labelledby="renameTitle">
+    <div class="modal-card small-modal">
+      <div class="modal-header">
+        <h3 id="renameTitle">Rename This Device</h3>
+        <button type="button" class="icon-btn" id="closeRenameBtn" aria-label="Close">✕</button>
+      </div>
+      <form id="renameForm" class="stack-form">
+        <input type="text" id="renameInput" maxlength="36" placeholder="e.g. Alex's Phone" required />
+        <div class="modal-actions">
+          <button type="button" class="ghost-btn" id="cancelRenameBtn">Cancel</button>
+          <button type="submit" class="primary-btn">Save Name</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- File Preview Modal -->
+  <div class="modal-backdrop hidden" id="previewModal" role="dialog" aria-modal="true" aria-labelledby="previewTitle">
+    <div class="modal-card preview-modal-card">
+      <div class="modal-header">
+        <div style="min-width:0">
+          <h3 id="previewTitle" class="staged-path">Preview</h3>
+          <p class="muted" id="previewMeta"></p>
+        </div>
+        <button type="button" class="icon-btn" id="closePreviewBtn" aria-label="Close preview">✕</button>
+      </div>
+      <div class="preview-body" id="previewBody"></div>
+      <div class="modal-actions">
+        <button type="button" class="ghost-btn" id="closePreviewFooterBtn">Close</button>
+        <button type="button" class="primary-btn" id="previewDownloadBtn">⬇ Save File</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Network & ICE Diagnostics Modal -->
+  <div class="modal-backdrop hidden" id="diagnosticsModal" role="dialog" aria-modal="true" aria-labelledby="diagTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="diagTitle">Network &amp; P2P Diagnostics</h3>
+        <button type="button" class="icon-btn" id="closeDiagBtn" aria-label="Close diagnostics">✕</button>
+      </div>
+      <div class="diag-body" id="diagBody"></div>
+      <div class="modal-actions">
+        <button type="button" class="secondary-btn" id="refreshDiagBtn">↻ Refresh</button>
+        <button type="button" class="primary-btn" id="closeDiagFooterBtn">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Stack -->
+  <div class="toast-stack" id="toastStack" aria-live="polite"></div>
+
+  <script src="/vendor/jsQR.js"></script>
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>
