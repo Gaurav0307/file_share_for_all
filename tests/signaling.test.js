@@ -234,3 +234,47 @@ test('ensureSelfSignedCert generates and caches TLS cert with localhost and LAN 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Reconnecting with the same peerId swaps sockets atomically without unpairing partners', async () => {
+  const { server } = createApp();
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+
+  let peerA1;
+  let peerA2;
+  let peerB;
+
+  try {
+    peerA1 = await connectWs(port);
+    peerA1.send(JSON.stringify({ type: 'hello', peerId: 'swap_peer_alpha', deviceName: 'Alpha', deviceType: 'desktop' }));
+    await peerA1.waitFor((m) => m.type === 'welcome');
+    const codeMsg = await peerA1.waitFor((m) => m.type === 'pair-code');
+
+    peerB = await connectWs(port);
+    peerB.send(JSON.stringify({ type: 'hello', peerId: 'swap_peer_bravo', deviceName: 'Bravo', deviceType: 'mobile' }));
+    await peerB.waitFor((m) => m.type === 'welcome');
+    await peerB.waitFor((m) => m.type === 'pair-code');
+
+    peerB.send(JSON.stringify({ type: 'join-pair-code', code: codeMsg.code }));
+    await peerB.waitFor((m) => m.type === 'pair-matched');
+    await peerA1.waitFor((m) => m.type === 'pair-matched');
+
+    // Reconnect peerA with the exact same peerId and WITHOUT knownPairedIds
+    peerA2 = await connectWs(port);
+    peerA2.send(JSON.stringify({ type: 'hello', peerId: 'swap_peer_alpha', deviceName: 'Alpha2', deviceType: 'desktop' }));
+    await peerA2.waitFor((m) => m.type === 'welcome');
+    const listA2 = await peerA2.waitFor((m) => m.type === 'peers-update');
+    assert.equal(listA2.peers.length, 1);
+    assert.equal(listA2.peers[0].peerId, 'swap_peer_bravo');
+
+    // Verify peerB still sees Alpha2 and did NOT receive an unpaired peers-update dropping Alpha
+    const listB = await peerB.waitFor((m) => m.type === 'peers-update' && m.peers[0]?.deviceName === 'Alpha2');
+    assert.equal(listB.peers.length, 1);
+    assert.equal(listB.peers[0].peerId, 'swap_peer_alpha');
+  } finally {
+    peerA1?.close();
+    peerA2?.close();
+    peerB?.close();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

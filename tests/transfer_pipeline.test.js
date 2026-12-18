@@ -430,3 +430,113 @@ test('inferMimeType, prepared multi-file ZIP/share helpers, and cleanupTransfer 
   assert.equal(mgr.transfers.has(transferId), false);
   assert.equal(mgr.preparedDownloads.has(transferId), false);
 });
+
+test('TransferManager synchronizes receiver offset reset when resume tail hash mismatches', async () => {
+  const cryptoEngine = new CryptoEngine();
+  const idA = await cryptoEngine.createHandshakeIdentity();
+  const idB = await cryptoEngine.createHandshakeIdentity();
+  const e2eeA = await cryptoEngine.derivePeerSession(idA, idB, 'peer_alpha_1', 'peer_beta_02');
+  const e2eeB = await cryptoEngine.derivePeerSession(idB, idA, 'peer_beta_02', 'peer_alpha_1');
+
+  const fileBytes = new Uint8Array(96 * 1024);
+  for (let i = 0; i < fileBytes.length; i++) fileBytes[i] = (i * 7 + 13) & 0xff;
+
+  const senderStorage = createMemoryStorage();
+  const receiverStorage = createMemoryStorage();
+  // Return mismatched tail bytes so sender forces reset to offset 0
+  receiverStorage.readTailBytes = async () => new Uint8Array([9, 8, 7, 6]);
+
+  const transferId = 'fedcba9876543210fedcba9876543210';
+  const saltB64 = Buffer.from('abcdef0123456789').toString('base64');
+  const chunkSize = 64 * 1024;
+
+  // Receiver previously wrote stale/corrupted 64KB chunk 0 and paused at receivedBytes = 64KB
+  await receiverStorage.writeBatch(transferId, 0, [{ offset: 0, data: new Uint8Array(chunkSize).fill(0xaa) }]);
+  await receiverStorage.saveTransferRecord({
+    transferId,
+    direction: 'receive',
+    peerId: 'peer_alpha_1',
+    peerName: 'Sender',
+    chunkSize,
+    files: [{ index: 0, name: 'data.bin', relativePath: 'data.bin', size: fileBytes.length, mime: 'application/octet-stream', receivedBytes: chunkSize, completed: false }],
+    totalBytes: fileBytes.length,
+    transferredBytes: chunkSize,
+    saltB64,
+    hasPassword: false,
+    mode: e2eeB.mode,
+    status: 'interrupted',
+    createdAt: Date.now(),
+  });
+
+  let senderMgr;
+  let receiverMgr;
+  let rxDoneResolve;
+  const rxDone = new Promise((res) => {
+    rxDoneResolve = res;
+  });
+
+  const senderSession = {
+    remotePeer: { peerId: 'peer_beta_02', deviceName: 'Receiver' },
+    e2eeSession: e2eeA,
+    isReady: () => true,
+    async sendControl(msg) {
+      queueMicrotask(() => receiverMgr.handleControlMessage(receiverSession, msg));
+    },
+    async sendBinary(frame) {
+      queueMicrotask(() => receiverMgr.handleBinaryChunk(receiverSession, new Uint8Array(frame)));
+    },
+  };
+
+  const receiverSession = {
+    remotePeer: { peerId: 'peer_alpha_1', deviceName: 'Sender' },
+    e2eeSession: e2eeB,
+    isReady: () => true,
+    async sendControl(msg) {
+      queueMicrotask(() => senderMgr.handleControlMessage(senderSession, msg));
+    },
+  };
+
+  senderMgr = new TransferManager({
+    cryptoEngine,
+    storage: senderStorage,
+    getPeerSession: () => senderSession,
+  });
+  receiverMgr = new TransferManager({
+    cryptoEngine,
+    storage: receiverStorage,
+    getPeerSession: () => receiverSession,
+    onTransfersChanged: (list) => {
+      const tx = list.find((t) => t.transferId === transferId);
+      if (tx?.status === 'completed') rxDoneResolve(tx);
+    },
+  });
+
+  senderMgr.transfers.set(transferId, {
+    transferId,
+    direction: 'send',
+    peerId: 'peer_beta_02',
+    peerName: 'Receiver',
+    chunkSize,
+    files: [{ index: 0, name: 'data.bin', relativePath: 'data.bin', size: fileBytes.length, mime: 'application/octet-stream', file: makeMockFile('data.bin', fileBytes), sentBytes: chunkSize, completed: false }],
+    totalBytes: fileBytes.length,
+    transferredBytes: chunkSize,
+    saltB64,
+    salt4: Buffer.from(saltB64, 'base64').subarray(0, 4),
+    hasPassword: false,
+    mode: e2eeA.mode,
+    transferKey: e2eeA.sessionKey,
+    status: 'interrupted',
+    createdAt: Date.now(),
+  });
+
+  await receiverMgr.init();
+  await receiverMgr.requestResume(transferId);
+
+  const completedTx = await rxDone;
+  assert.equal(completedTx.status, 'completed');
+  assert.equal(completedTx.transferredBytes, fileBytes.length);
+
+  const blob = await receiverStorage.getCompletedBlob(transferId, 0);
+  const receivedBytes = new Uint8Array(await blob.arrayBuffer());
+  assert.deepEqual(receivedBytes, fileBytes);
+});

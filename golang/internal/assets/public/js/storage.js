@@ -404,9 +404,25 @@ export class TransferStorage {
       const rows = await txRequest(index.getAll(IDBKeyRange.only([transferId, fileIndex])));
       if (!rows || rows.length === 0) return new Uint8Array(0);
       rows.sort((a, b) => a.offset - b.offset);
-      const last = rows[rows.length - 1];
-      const arr = new Uint8Array(last.data);
-      return arr.subarray(Math.max(0, arr.length - tailLen));
+
+      const needed = receivedBytes - start;
+      const out = new Uint8Array(needed);
+      let cursor = start;
+      for (const row of rows) {
+        const chunk = new Uint8Array(row.data);
+        const rowStart = row.offset;
+        const rowEnd = rowStart + chunk.length;
+        if (rowEnd <= cursor) continue;
+        if (rowStart > cursor) {
+          return new Uint8Array(0);
+        }
+        const copyStart = cursor - rowStart;
+        const copyEnd = Math.min(chunk.length, receivedBytes - rowStart);
+        out.set(chunk.subarray(copyStart, copyEnd), cursor - start);
+        cursor = rowStart + copyEnd;
+        if (cursor >= receivedBytes) break;
+      }
+      return cursor >= receivedBytes ? out : new Uint8Array(0);
     }
 
     return new Uint8Array(0);

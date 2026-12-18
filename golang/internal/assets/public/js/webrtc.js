@@ -55,6 +55,7 @@ export class PeerSession {
     this.pendingIceCandidates = [];
     this._startPromise = null;
     this._signalQueue = Promise.resolve();
+    this._controlQueue = Promise.resolve();
   }
 
   async start(initiateOffer = false) {
@@ -277,43 +278,47 @@ export class PeerSession {
       this.onStateChange?.(this);
     };
 
-    this.controlChannel.onmessage = async (event) => {
-      let msg;
-      try {
-        msg = JSON.parse(event.data);
-      } catch {
-        return;
-      }
+    this.controlChannel.onmessage = (event) => {
+      this._controlQueue = this._controlQueue
+        .then(async () => {
+          let msg;
+          try {
+            msg = JSON.parse(event.data);
+          } catch {
+            return;
+          }
 
-      if (msg.type === 'key-exchange') {
-        this.e2eeSession = await this.crypto.derivePeerSession(
-          this.localIdentity,
-          { hasSubtle: Boolean(msg.hasSubtle), publicKeyB64: msg.publicKeyB64 },
-          this.localPeerId,
-          this.remotePeer.peerId
-        );
-        this.onStateChange?.(this);
-        this._flushPendingControl();
-        return;
-      }
+          if (msg.type === 'key-exchange') {
+            this.e2eeSession = await this.crypto.derivePeerSession(
+              this.localIdentity,
+              { hasSubtle: Boolean(msg.hasSubtle), publicKeyB64: msg.publicKeyB64 },
+              this.localPeerId,
+              this.remotePeer.peerId
+            );
+            this.onStateChange?.(this);
+            await this._flushPendingControl();
+            return;
+          }
 
-      if (msg.type === 'e2ee-control' && this.e2eeSession) {
-        try {
-          const decrypted = await this.crypto.decryptBytes(
-            this.e2eeSession.sessionKey,
-            this.e2eeSession.mode,
-            Uint8Array.from(atob(msg.iv), (c) => c.charCodeAt(0)),
-            Uint8Array.from(atob(msg.cipher), (c) => c.charCodeAt(0))
-          );
-          const inner = JSON.parse(new TextDecoder().decode(decrypted));
-          this.onControlMessage?.(this, inner);
-        } catch (err) {
-          console.error('Failed to decrypt control message:', err);
-        }
-        return;
-      }
+          if (msg.type === 'e2ee-control' && this.e2eeSession) {
+            try {
+              const decrypted = await this.crypto.decryptBytes(
+                this.e2eeSession.sessionKey,
+                this.e2eeSession.mode,
+                Uint8Array.from(atob(msg.iv), (c) => c.charCodeAt(0)),
+                Uint8Array.from(atob(msg.cipher), (c) => c.charCodeAt(0))
+              );
+              const inner = JSON.parse(new TextDecoder().decode(decrypted));
+              await this.onControlMessage?.(this, inner);
+            } catch (err) {
+              console.error('Failed to decrypt control message:', err);
+            }
+            return;
+          }
 
-      this.onControlMessage?.(this, msg);
+          await this.onControlMessage?.(this, msg);
+        })
+        .catch((err) => console.warn('Control channel handler error:', err));
     };
 
     this.dataChannel.onmessage = (event) => {
@@ -351,8 +356,11 @@ export class PeerSession {
       if (this.ignoreOffer) return;
 
       this.isSettingRemoteAnswerPending = description.type === 'answer';
-      await this.pc.setRemoteDescription(description);
-      this.isSettingRemoteAnswerPending = false;
+      try {
+        await this.pc.setRemoteDescription(description);
+      } finally {
+        this.isSettingRemoteAnswerPending = false;
+      }
 
       // Flush any ICE candidates that arrived before remoteDescription was ready
       while (this.pendingIceCandidates.length > 0) {

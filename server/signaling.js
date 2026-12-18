@@ -222,13 +222,13 @@ export function attachSignaling(server, { trustProxy = false, rateLimits = {} } 
         const requestedId = sanitizePeerId(msg.peerId);
         const peerId = requestedId || crypto.randomUUID();
 
-        // Replace stale connection if same peerId reconnects
+        // Replace stale connection atomically while preserving partner pairings
         if (peers.has(peerId)) {
           const stale = peers.get(peerId);
           const preservedPaired = new Set(stale.pairedPeers);
-          stale.ws.terminate();
-          removePeer(peerId);
-          activePeerId = peerId;
+          if (stale.pairCode) {
+            pairCodes.delete(stale.pairCode);
+          }
           const peer = {
             peerId,
             deviceName: sanitizeText(msg.deviceName, 40, 'Device'),
@@ -238,6 +238,8 @@ export function attachSignaling(server, { trustProxy = false, rateLimits = {} } 
             pairedPeers: preservedPaired,
           };
           peers.set(peerId, peer);
+          activePeerId = peerId;
+          stale.ws.terminate();
         } else {
           activePeerId = peerId;
           const peer = {

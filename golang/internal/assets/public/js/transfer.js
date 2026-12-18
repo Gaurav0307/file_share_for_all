@@ -82,7 +82,7 @@ function triggerAnchorDownload(url, filename) {
   a.rel = 'noopener';
   document.body.appendChild(a);
   a.click();
-  a.remove();
+  setTimeout(() => a.remove(), 1000);
 }
 
 export const CHUNK_SIZE = 64 * 1024; // Default fallback; negotiated up to 192 KB per session
@@ -277,6 +277,8 @@ export class TransferManager {
     this.incomingBatches = new Map();
     /** @type {Map<string, { files: Map<number, object>, zip: object | null }>} */
     this.preparedDownloads = new Map();
+    /** @type {Map<string, Function>} */
+    this.pendingResetAcks = new Map();
   }
 
   async init() {
@@ -476,6 +478,17 @@ export class TransferManager {
       case 'transfer-resume-ready':
         await this._onResumeReady(session, msg);
         break;
+      case 'transfer-reset-offsets':
+        await this._onResetOffsets(session, msg);
+        break;
+      case 'transfer-reset-ack': {
+        const resolve = this.pendingResetAcks.get(msg.transferId);
+        if (resolve) {
+          this.pendingResetAcks.delete(msg.transferId);
+          resolve();
+        }
+        break;
+      }
       case 'clipboard-share':
         if (typeof msg.text === 'string' && msg.text.length > 0 && msg.text.length <= MAX_CLIPBOARD_CHARS) {
           this.onClipboardReceived?.({
@@ -589,6 +602,7 @@ export class TransferManager {
     if (!tx || tx.direction !== 'send') return;
 
     if (Array.isArray(msg.resumeOffsets)) {
+      const resetIndices = [];
       for (const item of msg.resumeOffsets) {
         const fileEntry = tx.files[item.index];
         if (!fileEntry) continue;
@@ -604,10 +618,35 @@ export class TransferManager {
           } else {
             fileEntry.sentBytes = 0;
             fileEntry.completed = fileEntry.size === 0;
+            resetIndices.push(fileEntry.index);
           }
         }
       }
       tx.transferredBytes = tx.files.reduce((sum, f) => sum + f.sentBytes, 0);
+
+      if (resetIndices.length > 0 && session?.isReady?.()) {
+        await new Promise((resolve) => {
+          const timer = setTimeout(() => {
+            this.pendingResetAcks.delete(tx.transferId);
+            resolve();
+          }, 1500);
+          this.pendingResetAcks.set(tx.transferId, () => {
+            clearTimeout(timer);
+            resolve();
+          });
+          session
+            .sendControl({
+              type: 'transfer-reset-offsets',
+              transferId: tx.transferId,
+              fileIndices: resetIndices,
+            })
+            .catch(() => {
+              clearTimeout(timer);
+              this.pendingResetAcks.delete(tx.transferId);
+              resolve();
+            });
+        });
+      }
     }
 
     tx.status = 'in_progress';
@@ -1185,6 +1224,36 @@ export class TransferManager {
 
   async _onResumeReady(session, msg) {
     await this._onTransferAccept(session, msg);
+  }
+
+  async _onResetOffsets(session, msg) {
+    const tx = this.transfers.get(msg.transferId);
+    if (!tx || tx.direction !== 'receive') return;
+
+    const pending = this.writeQueues.get(tx.transferId);
+    if (pending) await pending;
+
+    for (const idx of msg.fileIndices || []) {
+      const f = tx.files[idx];
+      if (!f) continue;
+      f.receivedBytes = 0;
+      f.uniqueBytesReceived = 0;
+      f.contiguousChunkIndex = 0;
+      f.receivedChunks = new Set();
+      f.completed = f.size === 0;
+    }
+    tx.transferredBytes = tx.files.reduce((sum, f) => sum + (f.receivedBytes || 0), 0);
+    await this._persistReceiveState(tx);
+    this.onTransfersChanged?.(this.getTransferList());
+
+    if (session?.isReady?.()) {
+      await session
+        .sendControl({
+          type: 'transfer-reset-ack',
+          transferId: tx.transferId,
+        })
+        .catch(() => {});
+    }
   }
 
   async togglePause(transferId) {

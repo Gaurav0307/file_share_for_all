@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'beamdrop-shell-v18';
+const SHELL_CACHE = 'beamdrop-shell-v19';
 const SHARE_CACHE = 'beamdrop-shared-v1';
 
 const APP_SHELL = [

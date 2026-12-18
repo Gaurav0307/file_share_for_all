@@ -676,6 +676,7 @@ function connectSignaling() {
           old.destroy();
           peerSessions.delete(msg.peerId);
         }
+        transferManager.onPeerDisconnected(msg.peerId);
         selectedPeerIds.delete(msg.peerId);
         visiblePeers = visiblePeers.filter((p) => p.peerId !== msg.peerId);
         if (selectedPeerIds.size === 0 && visiblePeers.length >= 1) {
