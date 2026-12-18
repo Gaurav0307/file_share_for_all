@@ -5,6 +5,86 @@
 import { buildChunkIv, fromBase64, randomBytes, sha256Hex, toBase64 } from './crypto.js';
 import { buildZipBlob } from './zip.js';
 
+const MIME_BY_EXT = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  svg: 'image/svg+xml',
+  bmp: 'image/bmp',
+  avif: 'image/avif',
+  heic: 'image/heic',
+  heif: 'image/heif',
+  mp4: 'video/mp4',
+  m4v: 'video/mp4',
+  mov: 'video/quicktime',
+  webm: 'video/webm',
+  mkv: 'video/x-matroska',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  ogg: 'audio/ogg',
+  m4a: 'audio/mp4',
+  flac: 'audio/flac',
+  aac: 'audio/aac',
+  pdf: 'application/pdf',
+  txt: 'text/plain; charset=utf-8',
+  log: 'text/plain; charset=utf-8',
+  md: 'text/plain; charset=utf-8',
+  sh: 'text/plain; charset=utf-8',
+  env: 'text/plain; charset=utf-8',
+  yaml: 'text/plain; charset=utf-8',
+  yml: 'text/plain; charset=utf-8',
+  json: 'application/json',
+  csv: 'text/csv',
+  xml: 'application/xml',
+  html: 'text/html',
+  htm: 'text/html',
+  css: 'text/css',
+  js: 'text/javascript',
+  mjs: 'text/javascript',
+  zip: 'application/zip',
+};
+
+export function inferMimeType(fileName, declaredMime = '') {
+  const cleanDeclared = typeof declaredMime === 'string' ? declaredMime.trim() : '';
+  if (cleanDeclared && cleanDeclared !== 'application/octet-stream') {
+    return cleanDeclared;
+  }
+  const name = String(fileName || '').toLowerCase();
+  const dotIdx = name.lastIndexOf('.');
+  if (dotIdx !== -1 && dotIdx < name.length - 1) {
+    const ext = name.slice(dotIdx + 1);
+    if (MIME_BY_EXT[ext]) {
+      return MIME_BY_EXT[ext];
+    }
+  }
+  return cleanDeclared || 'application/octet-stream';
+}
+
+function ensureBlobMime(blob, fileEntry) {
+  if (!blob) return blob;
+  const mime = inferMimeType(fileEntry?.name, fileEntry?.mime);
+  if (mime && mime !== 'application/octet-stream' && blob.type !== mime) {
+    return blob.slice(0, blob.size, mime);
+  }
+  if (!blob.type) {
+    return blob.slice(0, blob.size, mime || 'application/octet-stream');
+  }
+  return blob;
+}
+
+function triggerAnchorDownload(url, filename) {
+  if (typeof document === 'undefined' || !url) return;
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename || 'download';
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
 export const CHUNK_SIZE = 64 * 1024; // Default fallback; negotiated up to 192 KB per session
 const READ_AHEAD_CHUNKS = 8; // Read & encrypt 8 chunks (~1.5 MB) in parallel
 const HEADER_BYTES = 32;
@@ -195,6 +275,8 @@ export class TransferManager {
     this.writeQueues = new Map();
     /** @type {Map<string, Array<object>>} */
     this.incomingBatches = new Map();
+    /** @type {Map<string, { files: Map<number, object>, zip: object | null }>} */
+    this.preparedDownloads = new Map();
   }
 
   async init() {
@@ -1147,6 +1229,7 @@ export class TransferManager {
     if (session?.isReady()) {
       await session.sendControl({ type: 'transfer-cancel', transferId }).catch(() => {});
     }
+    this.revokePreparedDownloads(transferId);
     if (tx.direction === 'receive' || tx.hasSenderHandles) {
       await this.storage.deleteTransferData(transferId);
     }
@@ -1160,11 +1243,36 @@ export class TransferManager {
     tx.status = 'cancelled';
     tx.speedBps = 0;
     tx.etaSeconds = null;
+    this.revokePreparedDownloads(transferId);
     if (tx.direction === 'receive' || tx.hasSenderHandles) {
       await this.storage.deleteTransferData(transferId);
     }
     this.onTransfersChanged?.(this.getTransferList());
     this.onToast?.(`Transfer cancelled by ${tx.peerName}.`, 'warning');
+  }
+
+  revokePreparedDownloads(transferId) {
+    const entry = this.preparedDownloads.get(transferId);
+    if (!entry) return;
+    for (const item of entry.files.values()) {
+      if (item?.url && typeof URL.revokeObjectURL === 'function') {
+        URL.revokeObjectURL(item.url);
+      }
+    }
+    if (entry.zip?.url && typeof URL.revokeObjectURL === 'function') {
+      URL.revokeObjectURL(entry.zip.url);
+    }
+    this.preparedDownloads.delete(transferId);
+  }
+
+  async cleanupTransfer(transferId) {
+    const tx = this.transfers.get(transferId);
+    this.revokePreparedDownloads(transferId);
+    this.transfers.delete(transferId);
+    if (tx && (tx.direction === 'receive' || tx.hasSenderHandles)) {
+      await this.storage.deleteTransferData(transferId);
+    }
+    this.onTransfersChanged?.(this.getTransferList());
   }
 
   async getPreviewBlob(transferId, fileIndex) {
@@ -1173,66 +1281,107 @@ export class TransferManager {
     const fileEntry = tx.files[fileIndex];
     if (!fileEntry) return null;
 
-    const blob = await this.storage.getCompletedBlob(
+    const mime = inferMimeType(fileEntry.name, fileEntry.mime);
+    const rawBlob = await this.storage.getCompletedBlob(
       transferId,
       fileIndex,
-      fileEntry.mime,
+      mime,
       tx.targetDirHandle,
       fileEntry.relativePath
     );
-    return { blob, fileEntry };
+    const blob = ensureBlobMime(rawBlob, { ...fileEntry, mime });
+    return { blob, fileEntry: { ...fileEntry, mime } };
   }
 
-  async downloadFile(transferId, fileIndex) {
+  _getPreparedBucket(transferId) {
+    let bucket = this.preparedDownloads.get(transferId);
+    if (!bucket) {
+      bucket = { files: new Map(), zip: null };
+      this.preparedDownloads.set(transferId, bucket);
+    }
+    return bucket;
+  }
+
+  async prepareFileDownload(transferId, fileIndex) {
     const tx = this.transfers.get(transferId);
-    if (!tx) return;
+    if (!tx) throw new Error('Transfer not found.');
     const fileEntry = tx.files[fileIndex];
-    if (!fileEntry) return;
+    if (!fileEntry) throw new Error('File entry not found.');
 
-    const blob = await this.storage.getCompletedBlob(
+    const bucket = this._getPreparedBucket(transferId);
+    if (bucket.files.has(fileIndex)) {
+      return bucket.files.get(fileIndex);
+    }
+
+    const mime = inferMimeType(fileEntry.name, fileEntry.mime);
+    const rawBlob = await this.storage.getCompletedBlob(
       transferId,
       fileIndex,
-      fileEntry.mime,
+      mime,
       tx.targetDirHandle,
       fileEntry.relativePath
     );
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = fileEntry.name;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    const blob = ensureBlobMime(rawBlob, { ...fileEntry, mime });
+    const url = typeof URL.createObjectURL === 'function' ? URL.createObjectURL(blob) : '';
+    const prepared = { blob, url, filename: fileEntry.name, mime };
+    bucket.files.set(fileIndex, prepared);
+    return prepared;
   }
 
-  async downloadAllAsZip(transferId) {
+  async prepareZipDownload(transferId) {
     const tx = this.transfers.get(transferId);
-    if (!tx) return;
+    if (!tx) throw new Error('Transfer not found.');
+
+    const bucket = this._getPreparedBucket(transferId);
+    if (bucket.zip) {
+      return bucket.zip;
+    }
 
     const entries = [];
     for (const fileEntry of tx.files) {
-      const blob = await this.storage.getCompletedBlob(
-        transferId,
-        fileEntry.index,
-        fileEntry.mime,
-        tx.targetDirHandle,
-        fileEntry.relativePath
-      );
+      const prepared = await this.prepareFileDownload(transferId, fileEntry.index);
       entries.push({
         path: fileEntry.relativePath || fileEntry.name,
-        blob,
+        blob: prepared.blob,
       });
     }
 
     const zipBlob = await buildZipBlob(entries);
-    const url = URL.createObjectURL(zipBlob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `beamdrop-${transferId.slice(0, 8)}.zip`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 15_000);
+    const url = typeof URL.createObjectURL === 'function' ? URL.createObjectURL(zipBlob) : '';
+    const prepared = {
+      blob: zipBlob,
+      url,
+      filename: `beamdrop-${transferId.slice(0, 8)}.zip`,
+      mime: 'application/zip',
+    };
+    bucket.zip = prepared;
+    return prepared;
+  }
+
+  async prepareShareFiles(transferId) {
+    const tx = this.transfers.get(transferId);
+    if (!tx) throw new Error('Transfer not found.');
+    if (typeof File !== 'function') {
+      throw new Error('File sharing is not supported in this environment.');
+    }
+
+    const shareFiles = [];
+    for (const fileEntry of tx.files) {
+      const prepared = await this.prepareFileDownload(transferId, fileEntry.index);
+      shareFiles.push(new File([prepared.blob], prepared.filename, { type: prepared.mime }));
+    }
+    return shareFiles;
+  }
+
+  async downloadFile(transferId, fileIndex) {
+    const prepared = await this.prepareFileDownload(transferId, fileIndex);
+    triggerAnchorDownload(prepared.url, prepared.filename);
+    return prepared;
+  }
+
+  async downloadAllAsZip(transferId) {
+    const prepared = await this.prepareZipDownload(transferId);
+    triggerAnchorDownload(prepared.url, prepared.filename);
+    return prepared;
   }
 }

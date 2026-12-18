@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CryptoEngine } from '../public/js/crypto.js';
-import { TransferManager, MAX_CLIPBOARD_CHARS, extractFileHandles } from '../public/js/transfer.js';
+import { TransferManager, MAX_CLIPBOARD_CHARS, extractFileHandles, inferMimeType } from '../public/js/transfer.js';
 
 function createMemoryStorage() {
   const records = new Map();
@@ -373,4 +373,60 @@ test('extractFileHandles, sender reload resume, and getPreviewBlob work end-to-e
   const preview = await receiverMgr.getPreviewBlob(transferId, 0);
   assert.equal(preview.fileEntry.name, 'note.txt');
   assert.equal(await preview.blob.text(), 'Previewable hello text content for sender reload resume!');
+});
+
+test('inferMimeType, prepared multi-file ZIP/share helpers, and cleanupTransfer URL revocation', async () => {
+  assert.equal(inferMimeType('photo.JPG', ''), 'image/jpeg');
+  assert.equal(inferMimeType('doc.pdf', 'application/octet-stream'), 'application/pdf');
+  assert.equal(inferMimeType('clip.mov', ''), 'video/quicktime');
+  assert.equal(inferMimeType('custom.bin', 'application/x-custom'), 'application/x-custom');
+  assert.equal(inferMimeType('unknown.xyz', ''), 'application/octet-stream');
+
+  const store = createMemoryStorage();
+  const transferId = 'abcdef0123456789abcdef0123456789';
+  const imgBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+  const txtBytes = new TextEncoder().encode('hello ios');
+
+  await store.writeBatch(transferId, 0, [{ offset: 0, data: imgBytes }]);
+  await store.writeBatch(transferId, 1, [{ offset: 0, data: txtBytes }]);
+
+  const mgr = new TransferManager({
+    cryptoEngine: new CryptoEngine(),
+    storage: store,
+    getPeerSession: () => null,
+  });
+
+  mgr.transfers.set(transferId, {
+    transferId,
+    direction: 'receive',
+    status: 'completed',
+    files: [
+      { index: 0, name: 'pic.png', relativePath: 'album/pic.png', size: imgBytes.length, mime: 'application/octet-stream' },
+      { index: 1, name: 'readme.md', relativePath: 'album/readme.md', size: txtBytes.length, mime: '' },
+    ],
+  });
+
+  const file0 = await mgr.prepareFileDownload(transferId, 0);
+  assert.equal(file0.mime, 'image/png');
+  assert.equal(file0.blob.type, 'image/png');
+  assert.equal(await mgr.prepareFileDownload(transferId, 0), file0);
+
+  const preview1 = await mgr.getPreviewBlob(transferId, 1);
+  assert.equal(preview1.blob.type, 'text/plain; charset=utf-8');
+
+  const zipPrepared = await mgr.prepareZipDownload(transferId);
+  assert.equal(zipPrepared.mime, 'application/zip');
+  assert.equal(zipPrepared.filename, `beamdrop-${transferId.slice(0, 8)}.zip`);
+  const zipHead = new Uint8Array(await zipPrepared.blob.slice(0, 4).arrayBuffer());
+  assert.deepEqual(Array.from(zipHead), [0x50, 0x4b, 0x03, 0x04]);
+  assert.equal(await mgr.prepareZipDownload(transferId), zipPrepared);
+
+  const shareFiles = await mgr.prepareShareFiles(transferId);
+  assert.equal(shareFiles.length, 2);
+  assert.equal(shareFiles[0].name, 'pic.png');
+  assert.equal(shareFiles[0].type, 'image/png');
+
+  await mgr.cleanupTransfer(transferId);
+  assert.equal(mgr.transfers.has(transferId), false);
+  assert.equal(mgr.preparedDownloads.has(transferId), false);
 });

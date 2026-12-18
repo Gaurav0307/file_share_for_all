@@ -356,7 +356,24 @@
       <div class="preview-body" id="previewBody"></div>
       <div class="modal-actions">
         <button type="button" class="ghost-btn" id="closePreviewFooterBtn">Close</button>
-        <button type="button" class="primary-btn" id="previewDownloadBtn">⬇ Save File</button>
+        <button type="button" class="secondary-btn hidden" id="previewShareBtn">📤 Share / Save</button>
+        <a class="primary-btn link-btn" id="previewDownloadBtn" download>⬇ Save File</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- Save / Share Ready Modal (ensures synchronous iOS Safari tap downloads) -->
+  <div class="modal-backdrop hidden" id="saveReadyModal" role="dialog" aria-modal="true" aria-labelledby="saveReadyTitle">
+    <div class="modal-card small-modal">
+      <div class="modal-header">
+        <h3 id="saveReadyTitle">Ready to Save</h3>
+        <button type="button" class="icon-btn" id="closeSaveReadyBtn" aria-label="Close">✕</button>
+      </div>
+      <p class="muted small-note" id="saveReadyInfo"></p>
+      <div class="modal-actions save-ready-actions">
+        <button type="button" class="ghost-btn" id="closeSaveReadyFooterBtn">Close</button>
+        <button type="button" class="secondary-btn hidden" id="saveReadyShareBtn">📤 Save to Files / Share</button>
+        <a class="primary-btn link-btn hidden" id="saveReadyDownloadLink" download>⬇ Download</a>
       </div>
     </div>
   </div>

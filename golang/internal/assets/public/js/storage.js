@@ -43,16 +43,40 @@ export function canPickDirectory() {
 }
 
 export async function supportsOpfsWritable() {
+  let root = null;
+  const probeName = '__beamdrop_probe__';
   try {
     if (!navigator.storage?.getDirectory) return false;
-    const root = await navigator.storage.getDirectory();
-    const testHandle = await root.getFileHandle('__beamdrop_probe__', { create: true });
-    const writableOk = typeof testHandle.createWritable === 'function';
-    await root.removeEntry('__beamdrop_probe__').catch(() => {});
-    return writableOk;
+    root = await navigator.storage.getDirectory();
+    const testHandle = await root.getFileHandle(probeName, { create: true });
+    if (typeof testHandle.createWritable !== 'function') {
+      return false;
+    }
+    const writable = await testHandle.createWritable({ keepExistingData: true });
+    if (typeof writable.seek === 'function') {
+      await writable.seek(0);
+    }
+    await writable.write(new Uint8Array([66, 68, 80, 49]));
+    await writable.close();
+    const file = await testHandle.getFile();
+    return Boolean(file && file.size === 4);
   } catch {
     return false;
+  } finally {
+    if (root) {
+      await root.removeEntry(probeName).catch(() => {});
+    }
   }
+}
+
+function withMimeType(blob, mimeType) {
+  if (!blob) return blob;
+  const target =
+    mimeType && mimeType !== 'application/octet-stream'
+      ? mimeType
+      : blob.type || mimeType || 'application/octet-stream';
+  if (blob.type === target) return blob;
+  return blob.slice(0, blob.size, target);
 }
 
 async function ensureSubdirectory(rootHandle, relativePath) {
@@ -394,14 +418,21 @@ export class TransferStorage {
     if (targetDirHandle) {
       const { dir, fileName } = await ensureSubdirectory(targetDirHandle, relativePath);
       const handle = await dir.getFileHandle(fileName);
-      return handle.getFile();
+      return withMimeType(await handle.getFile(), mimeType);
     }
 
     if (await this.isOpfsAvailable()) {
-      const root = await navigator.storage.getDirectory();
-      const txDir = await root.getDirectoryHandle(`transfer_${transferId}`);
-      const handle = await txDir.getFileHandle(`file_${fileIndex}`);
-      return handle.getFile();
+      try {
+        const root = await navigator.storage.getDirectory();
+        const txDir = await root.getDirectoryHandle(`transfer_${transferId}`);
+        const handle = await txDir.getFileHandle(`file_${fileIndex}`);
+        return withMimeType(await handle.getFile(), mimeType);
+      } catch (err) {
+        const db = await this.dbPromise;
+        if (!db && !this.memChunks.has(`${transferId}:${fileIndex}`)) {
+          throw err;
+        }
+      }
     }
 
     const db = await this.dbPromise;
@@ -410,11 +441,11 @@ export class TransferStorage {
       const index = tx.objectStore('chunks').index('byTransferFile');
       const rows = await txRequest(index.getAll(IDBKeyRange.only([transferId, fileIndex])));
       rows.sort((a, b) => a.offset - b.offset);
-      return new Blob(rows.map((r) => r.data), { type: mimeType });
+      return new Blob(rows.map((r) => r.data), { type: mimeType || 'application/octet-stream' });
     }
 
     const list = this.memChunks.get(`${transferId}:${fileIndex}`) || [];
     list.sort((a, b) => a.offset - b.offset);
-    return new Blob(list.map((c) => c.data), { type: mimeType });
+    return new Blob(list.map((c) => c.data), { type: mimeType || 'application/octet-stream' });
   }
 }

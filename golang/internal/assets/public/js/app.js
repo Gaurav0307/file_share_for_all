@@ -49,6 +49,41 @@ function deviceEmoji(type) {
   return '💻';
 }
 
+function isAppleMobileDevice() {
+  const ua = navigator.userAgent || '';
+  return /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+}
+
+function canShareFiles(files) {
+  try {
+    return (
+      typeof navigator.share === 'function' &&
+      typeof navigator.canShare === 'function' &&
+      Array.isArray(files) &&
+      files.length > 0 &&
+      navigator.canShare({ files })
+    );
+  } catch {
+    return false;
+  }
+}
+
+function triggerWebShareSync(files, title = 'BeamDrop') {
+  if (!canShareFiles(files)) {
+    showToast('Direct file sharing is unavailable in this browser. Use Download instead.', 'warning');
+    return;
+  }
+  try {
+    Promise.resolve(navigator.share({ files, title })).catch((err) => {
+      if (err?.name !== 'AbortError') {
+        showToast(err?.message || 'Unable to open share sheet.', 'warning');
+      }
+    });
+  } catch (err) {
+    showToast(err?.message || 'Unable to open share sheet.', 'warning');
+  }
+}
+
 function createPersistentPeerId() {
   let id = localStorage.getItem(STORAGE_KEYS.peerId);
   if (!id || !/^[a-zA-Z0-9_-]{8,64}$/.test(id)) {
@@ -198,7 +233,16 @@ const els = {
   previewBody: document.getElementById('previewBody'),
   closePreviewBtn: document.getElementById('closePreviewBtn'),
   closePreviewFooterBtn: document.getElementById('closePreviewFooterBtn'),
+  previewShareBtn: document.getElementById('previewShareBtn'),
   previewDownloadBtn: document.getElementById('previewDownloadBtn'),
+
+  saveReadyModal: document.getElementById('saveReadyModal'),
+  saveReadyTitle: document.getElementById('saveReadyTitle'),
+  saveReadyInfo: document.getElementById('saveReadyInfo'),
+  closeSaveReadyBtn: document.getElementById('closeSaveReadyBtn'),
+  closeSaveReadyFooterBtn: document.getElementById('closeSaveReadyFooterBtn'),
+  saveReadyShareBtn: document.getElementById('saveReadyShareBtn'),
+  saveReadyDownloadLink: document.getElementById('saveReadyDownloadLink'),
 
   diagnosticsModal: document.getElementById('diagnosticsModal'),
   diagBody: document.getElementById('diagBody'),
@@ -1078,78 +1122,160 @@ function handleIncomingClipboard(item) {
 function getPreviewKind(fileEntry) {
   const mime = (fileEntry?.mime || '').toLowerCase();
   const name = (fileEntry?.name || '').toLowerCase();
-  if (mime.startsWith('image/') || /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/.test(name)) return 'image';
-  if (mime.startsWith('video/') || /\.(mp4|webm|mov|mkv)$/.test(name)) return 'video';
+  if (mime.startsWith('image/') || /\.(png|jpe?g|gif|webp|svg|bmp|avif|heic|heif)$/.test(name)) return 'image';
+  if (mime.startsWith('video/') || /\.(mp4|m4v|webm|mov|mkv)$/.test(name)) return 'video';
   if (mime.startsWith('audio/') || /\.(mp3|wav|ogg|m4a|flac|aac)$/.test(name)) return 'audio';
   if (mime === 'application/pdf' || name.endsWith('.pdf')) return 'pdf';
   if (
     mime.startsWith('text/') ||
     mime === 'application/json' ||
     mime === 'application/xml' ||
-    /\.(txt|md|json|csv|log|xml|ya?ml|js|ts|jsx|tsx|py|html|css|sh|env)$/.test(name)
+    /\.(txt|md|json|csv|log|xml|ya?ml|js|mjs|ts|jsx|tsx|py|html|htm|css|sh|env)$/.test(name)
   ) {
     return 'text';
   }
   return null;
 }
 
-let activePreviewUrl = null;
+function closeSaveReadyModal() {
+  els.saveReadyModal?.classList.add('hidden');
+  if (els.saveReadyShareBtn) {
+    els.saveReadyShareBtn.onclick = null;
+    els.saveReadyShareBtn.classList.add('hidden');
+  }
+  if (els.saveReadyDownloadLink) {
+    els.saveReadyDownloadLink.removeAttribute('href');
+    els.saveReadyDownloadLink.classList.add('hidden');
+  }
+}
+
+function openSaveReadyModal({ title = 'Ready to Save', info = '', url = '', filename = '', shareFiles = null }) {
+  if (!els.saveReadyModal) return;
+  els.saveReadyTitle.textContent = title;
+  els.saveReadyInfo.textContent = info;
+
+  if (url && els.saveReadyDownloadLink) {
+    els.saveReadyDownloadLink.href = url;
+    els.saveReadyDownloadLink.download = filename || 'download';
+    els.saveReadyDownloadLink.textContent = `⬇ Download ${filename || 'File'}`;
+    els.saveReadyDownloadLink.classList.remove('hidden');
+  } else {
+    els.saveReadyDownloadLink?.classList.add('hidden');
+  }
+
+  if (els.saveReadyShareBtn && canShareFiles(shareFiles)) {
+    els.saveReadyShareBtn.classList.remove('hidden');
+    els.saveReadyShareBtn.onclick = () => triggerWebShareSync(shareFiles, filename || title);
+  } else {
+    els.saveReadyShareBtn?.classList.add('hidden');
+  }
+
+  els.saveReadyModal.classList.remove('hidden');
+}
+
+els.closeSaveReadyBtn?.addEventListener('click', closeSaveReadyModal);
+els.closeSaveReadyFooterBtn?.addEventListener('click', closeSaveReadyModal);
 
 function closePreviewModal() {
   els.previewModal?.classList.add('hidden');
   if (els.previewBody) els.previewBody.innerHTML = '';
-  if (activePreviewUrl) {
-    URL.revokeObjectURL(activePreviewUrl);
-    activePreviewUrl = null;
+  if (els.previewShareBtn) {
+    els.previewShareBtn.onclick = null;
+    els.previewShareBtn.classList.add('hidden');
+  }
+  if (els.previewDownloadBtn) {
+    els.previewDownloadBtn.removeAttribute('href');
   }
 }
 
 async function openFilePreview(transferId, fileIndex) {
-  const res = await transferManager.getPreviewBlob(transferId, fileIndex);
-  if (!res) return;
-  const { blob, fileEntry } = res;
-  const kind = getPreviewKind(fileEntry);
+  let prepared;
+  try {
+    prepared = await transferManager.prepareFileDownload(transferId, fileIndex);
+  } catch (err) {
+    showToast(err?.message || 'Unable to load file for preview.', 'error');
+    return;
+  }
+  const tx = transferManager.transfers.get(transferId);
+  const fileEntry = tx?.files?.[fileIndex];
+  if (!prepared || !fileEntry) return;
+
+  const entryWithMime = { ...fileEntry, mime: prepared.mime };
+  const kind = getPreviewKind(entryWithMime);
   if (!kind) return;
 
   closePreviewModal();
-  els.previewTitle.textContent = fileEntry.name;
-  els.previewMeta.textContent = `${formatBytes(fileEntry.size)} · ${fileEntry.mime || 'file'}`;
-  els.previewDownloadBtn.onclick = () => transferManager.downloadFile(transferId, fileIndex);
+  els.previewTitle.textContent = prepared.filename;
+  els.previewMeta.textContent = `${formatBytes(prepared.blob.size)} · ${prepared.mime || 'file'}`;
+  els.previewDownloadBtn.href = prepared.url;
+  els.previewDownloadBtn.download = prepared.filename;
 
-  if (kind === 'text') {
-    const slice = blob.slice(0, 256 * 1024);
-    const text = await slice.text();
-    const pre = document.createElement('pre');
-    pre.className = 'preview-text';
-    pre.textContent = blob.size > 256 * 1024 ? `${text}\n\n… (truncated preview at 256 KB)` : text;
-    els.previewBody.appendChild(pre);
-  } else {
-    activePreviewUrl = URL.createObjectURL(blob);
-    if (kind === 'image') {
+  const shareFile =
+    typeof File === 'function' ? new File([prepared.blob], prepared.filename, { type: prepared.mime }) : null;
+  if (els.previewShareBtn && shareFile && canShareFiles([shareFile])) {
+    els.previewShareBtn.classList.remove('hidden');
+    els.previewShareBtn.onclick = () => triggerWebShareSync([shareFile], prepared.filename);
+  }
+
+  try {
+    if (kind === 'text') {
+      const slice = prepared.blob.slice(0, 256 * 1024);
+      const text = await slice.text();
+      const pre = document.createElement('pre');
+      pre.className = 'preview-text';
+      pre.textContent =
+        prepared.blob.size > 256 * 1024 ? `${text}\n\n… (truncated preview at 256 KB)` : text;
+      els.previewBody.appendChild(pre);
+    } else if (kind === 'image') {
       const img = document.createElement('img');
       img.className = 'preview-media';
-      img.src = activePreviewUrl;
-      img.alt = fileEntry.name;
+      img.src = prepared.url;
+      img.alt = prepared.filename;
+      img.onerror = () => {
+        showToast('This image format cannot be previewed directly in this browser.', 'warning');
+      };
       els.previewBody.appendChild(img);
     } else if (kind === 'video') {
       const vid = document.createElement('video');
       vid.className = 'preview-media';
       vid.controls = true;
-      vid.src = activePreviewUrl;
+      vid.playsInline = true;
+      vid.setAttribute('playsinline', '');
+      vid.src = prepared.url;
       els.previewBody.appendChild(vid);
     } else if (kind === 'audio') {
       const aud = document.createElement('audio');
       aud.controls = true;
       aud.style.width = '100%';
-      aud.src = activePreviewUrl;
+      aud.src = prepared.url;
       els.previewBody.appendChild(aud);
     } else if (kind === 'pdf') {
-      const frame = document.createElement('iframe');
-      frame.className = 'preview-iframe';
-      frame.src = activePreviewUrl;
-      frame.title = fileEntry.name;
-      els.previewBody.appendChild(frame);
+      if (isAppleMobileDevice()) {
+        const box = document.createElement('div');
+        box.className = 'preview-pdf-fallback';
+        const note = document.createElement('p');
+        note.className = 'muted small-note';
+        note.textContent = 'iOS Safari does not render inline PDF blobs reliably. Open directly or use Share / Save File below.';
+        const openLink = document.createElement('a');
+        openLink.className = 'primary-btn link-btn';
+        openLink.href = prepared.url;
+        openLink.target = '_blank';
+        openLink.rel = 'noopener';
+        openLink.textContent = '📄 Open PDF';
+        box.appendChild(note);
+        box.appendChild(openLink);
+        els.previewBody.appendChild(box);
+      } else {
+        const frame = document.createElement('iframe');
+        frame.className = 'preview-iframe';
+        frame.src = prepared.url;
+        frame.title = prepared.filename;
+        els.previewBody.appendChild(frame);
+      }
     }
+  } catch (err) {
+    showToast(err?.message || 'Unable to render preview.', 'error');
+    return;
   }
 
   els.previewModal.classList.remove('hidden');
@@ -1294,6 +1420,30 @@ function renderTransfers(list) {
       actions.appendChild(cancelBtn);
     }
 
+    const triggerSingleFileSave = async (fileIndex, btn, idleLabel, busyLabel = 'Preparing…') => {
+      btn.disabled = true;
+      btn.textContent = busyLabel;
+      try {
+        const prepared = await transferManager.downloadFile(tx.transferId, fileIndex);
+        if (isAppleMobileDevice()) {
+          const shareFile =
+            typeof File === 'function' ? new File([prepared.blob], prepared.filename, { type: prepared.mime }) : null;
+          openSaveReadyModal({
+            title: 'Save File',
+            info: `${prepared.filename} (${formatBytes(prepared.blob.size)}) is ready. Tap Download or Save to Files.`,
+            url: prepared.url,
+            filename: prepared.filename,
+            shareFiles: shareFile ? [shareFile] : null,
+          });
+        }
+      } catch (err) {
+        showToast(err?.message || 'Unable to save file.', 'error');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = idleLabel;
+      }
+    };
+
     if (tx.direction === 'receive' && tx.status === 'completed') {
       if (tx.files.length === 1) {
         if (getPreviewKind(tx.files[0])) {
@@ -1308,7 +1458,7 @@ function renderTransfers(list) {
         dlBtn.type = 'button';
         dlBtn.className = 'primary-btn small';
         dlBtn.textContent = '⬇ Save File';
-        dlBtn.addEventListener('click', () => transferManager.downloadFile(tx.transferId, 0));
+        dlBtn.addEventListener('click', () => triggerSingleFileSave(0, dlBtn, '⬇ Save File'));
         actions.appendChild(dlBtn);
       } else {
         const zipBtn = document.createElement('button');
@@ -1319,13 +1469,57 @@ function renderTransfers(list) {
           zipBtn.disabled = true;
           zipBtn.textContent = 'Building ZIP…';
           try {
-            await transferManager.downloadAllAsZip(tx.transferId);
+            const prepared = await transferManager.downloadAllAsZip(tx.transferId);
+            if (isAppleMobileDevice()) {
+              const zipFile =
+                typeof File === 'function'
+                  ? new File([prepared.blob], prepared.filename, { type: 'application/zip' })
+                  : null;
+              openSaveReadyModal({
+                title: 'Save ZIP Archive',
+                info: `${prepared.filename} (${formatBytes(prepared.blob.size)}) is ready. Tap Download or Save to Files.`,
+                url: prepared.url,
+                filename: prepared.filename,
+                shareFiles: zipFile ? [zipFile] : null,
+              });
+            }
+          } catch (err) {
+            showToast(err?.message || 'Failed to build ZIP archive.', 'error');
           } finally {
             zipBtn.disabled = false;
             zipBtn.textContent = '⬇ Download All (.zip)';
           }
         });
         actions.appendChild(zipBtn);
+
+        if (typeof navigator.share === 'function' && typeof navigator.canShare === 'function') {
+          const shareAllBtn = document.createElement('button');
+          shareAllBtn.type = 'button';
+          shareAllBtn.className = 'secondary-btn small';
+          shareAllBtn.textContent = '📤 Share / Save All';
+          shareAllBtn.addEventListener('click', async () => {
+            shareAllBtn.disabled = true;
+            shareAllBtn.textContent = 'Preparing…';
+            try {
+              const files = await transferManager.prepareShareFiles(tx.transferId);
+              if (!canShareFiles(files)) {
+                showToast('This browser cannot share all files directly — use Download All (.zip) or individual Save.', 'warning');
+                return;
+              }
+              openSaveReadyModal({
+                title: 'Save All Files',
+                info: `${files.length} file(s) ready. Tap "Save to Files / Share" to save via your device's Share Sheet.`,
+                shareFiles: files,
+              });
+            } catch (err) {
+              showToast(err?.message || 'Unable to prepare files for sharing.', 'error');
+            } finally {
+              shareAllBtn.disabled = false;
+              shareAllBtn.textContent = '📤 Share / Save All';
+            }
+          });
+          actions.appendChild(shareAllBtn);
+        }
       }
     }
 
@@ -1335,11 +1529,7 @@ function renderTransfers(list) {
       clearBtn.className = 'ghost-btn small';
       clearBtn.textContent = 'Remove';
       clearBtn.addEventListener('click', async () => {
-        transferManager.transfers.delete(tx.transferId);
-        if (tx.direction === 'receive' || tx.hasSenderHandles) {
-          await storage.deleteTransferData(tx.transferId);
-        }
-        renderTransfers(transferManager.getTransferList());
+        await transferManager.cleanupTransfer(tx.transferId);
       });
       actions.appendChild(clearBtn);
     }
@@ -1351,7 +1541,7 @@ function renderTransfers(list) {
     if (tx.direction === 'receive' && tx.status === 'completed' && tx.files.length > 1) {
       const ul = document.createElement('ul');
       ul.className = 'tx-files-mini';
-      for (const f of tx.files.slice(0, 25)) {
+      for (const f of tx.files.slice(0, 200)) {
         const li = document.createElement('li');
         li.innerHTML = `<span class="staged-path">${escapeHtml(f.relativePath)}</span>`;
         if (getPreviewKind(f)) {
@@ -1366,7 +1556,7 @@ function renderTransfers(list) {
         saveOne.type = 'button';
         saveOne.className = 'ghost-btn small';
         saveOne.textContent = 'Save';
-        saveOne.addEventListener('click', () => transferManager.downloadFile(tx.transferId, f.index));
+        saveOne.addEventListener('click', () => triggerSingleFileSave(f.index, saveOne, 'Save', '…'));
         li.appendChild(saveOne);
         ul.appendChild(li);
       }

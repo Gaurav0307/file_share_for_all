@@ -1364,6 +1364,26 @@ input[type='password']:focus {
   align-self: flex-start;
 }
 
+.preview-pdf-fallback {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  padding: 20px 14px;
+}
+
+.save-ready-actions {
+  flex-wrap: wrap;
+}
+
+.link-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+}
+
 .diag-body {
   display: flex;
   flex-direction: column;
